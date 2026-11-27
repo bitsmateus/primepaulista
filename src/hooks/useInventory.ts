@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Device, Accessory, Customer, Sale } from "@/types/inventory";
-import { api, ApiError, SaleUpdate } from "@/lib/api";
+import { api, ApiError, SaleUpdate, SaleExchangeInput } from "@/lib/api";
 
 export function useInventory() {
   const qc = useQueryClient();
@@ -235,6 +235,18 @@ export function useInventory() {
   });
   const updateSale = (id: string, patch: SaleUpdate) => updateSaleMut.mutateAsync({ id, patch });
 
+  // Troca de aparelho numa venda já feita (mantém data e pagamentos da venda original)
+  const exchangeMut = useMutation({
+    mutationFn: ({ id, input }: { id: string; input: SaleExchangeInput }) => api.exchangeSaleDevice(id, input),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["sales"] });
+      invalidateDevices();
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiError ? err.message : "Não foi possível registrar a troca."),
+  });
+  const exchangeSaleDevice = (id: string, input: SaleExchangeInput) => exchangeMut.mutateAsync({ id, input });
+
   const generateInternalSerial = () => {
     const year = new Date().getFullYear();
     const seq = String(Math.floor(Math.random() * 9999)).padStart(4, "0");
@@ -286,6 +298,7 @@ export function useInventory() {
     deleteCustomer,
     returnSale,
     updateSale,
+    exchangeSaleDevice,
     findDeviceBySerial,
     getCompatibleAccessories,
     finalizeSale,

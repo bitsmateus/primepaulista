@@ -8,6 +8,7 @@ import {
   payments,
   tradeIns,
   saleReturns,
+  saleExchanges,
   devices,
   accessories,
   stockMovements,
@@ -90,10 +91,11 @@ export async function saleRoutes(app: FastifyInstance) {
     const ids = saleRows.map((s) => s.id);
     const custIds = [...new Set(saleRows.map((s) => s.customerId).filter(Boolean))] as string[];
 
-    const [items, pays, trades, custs] = await Promise.all([
+    const [items, pays, trades, exchanges, custs] = await Promise.all([
       db.select().from(saleItems).where(inArray(saleItems.saleId, ids)),
       db.select().from(payments).where(inArray(payments.saleId, ids)),
       db.select().from(tradeIns).where(inArray(tradeIns.saleId, ids)),
+      db.select().from(saleExchanges).where(inArray(saleExchanges.saleId, ids)).orderBy(saleExchanges.createdAt),
       custIds.length
         ? db.select().from(customers).where(inArray(customers.id, custIds))
         : Promise.resolve([]),
@@ -107,6 +109,7 @@ export async function saleRoutes(app: FastifyInstance) {
     const itemsBySale = byId(items);
     const paysBySale = byId(pays);
     const tradeBySale = byId(trades);
+    const exchangesBySale = byId(exchanges);
     const custById = Object.fromEntries(custs.map((c) => [c.id, c]));
 
     const result = saleRows.map((s) => ({
@@ -118,6 +121,7 @@ export async function saleRoutes(app: FastifyInstance) {
         seesAuditNote ? p : { ...p, auditNote: "", auditedBy: null, auditedByName: "" }
       ),
       tradeIn: tradeBySale[s.id]?.[0] ?? null,
+      exchanges: exchangesBySale[s.id] ?? [],
     }));
 
     return { sales: result };
@@ -581,6 +585,157 @@ export async function saleRoutes(app: FastifyInstance) {
       if (code === 409) return reply.code(409).send({ error: (err as Error).message });
       app.log.error(err);
       return reply.code(500).send({ error: "Falha ao editar a venda" });
+    }
+  });
+
+  // POST /sales/:id/exchange — troca de aparelho numa venda já feita (ex.: defeito na garantia).
+  // O item passa a ser o aparelho novo, mantendo a data e os pagamentos da venda original;
+  // o aparelho devolvido volta ao estoque (disponível ou em manutenção). Se o novo for mais
+  // caro, a diferença entra como um pagamento a mais.
+  app.post("/sales/:id/exchange", { preHandler: requireCapability("editSales") }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = z
+      .object({
+        saleItemId: z.string().uuid(),
+        newDeviceId: z.string().uuid(),
+        newPrice: z.coerce.number().min(0).optional(), // padrão: mantém o valor do item original
+        oldDeviceStatus: z.enum(["Disponível", "Em Manutenção"]).default("Em Manutenção"),
+        reason: z.string().max(500).optional().default(""),
+        warrantyDays: z.coerce.number().int().min(0).optional(),
+        differencePayment: z
+          .object({ method: paymentMethod, installments: z.coerce.number().int().min(1).default(1) })
+          .optional(),
+      })
+      .safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: "Dados inválidos" });
+    const userId = (req.user as JwtUser).sub;
+    const d = p.data;
+
+    try {
+      let audit: { desc: string; details: Record<string, unknown> } | null = null;
+      await db.transaction(async (tx) => {
+        const [sale] = await tx.select().from(sales).where(eq(sales.id, id)).for("update").limit(1);
+        if (!sale) throw saleError("Venda não encontrada.", 404);
+        if (sale.returnedAt) throw saleError("Venda devolvida não pode ter troca de aparelho.");
+
+        const [item] = await tx
+          .select()
+          .from(saleItems)
+          .where(and(eq(saleItems.id, d.saleItemId), eq(saleItems.saleId, id)))
+          .limit(1);
+        if (!item) throw saleError("Item não pertence a esta venda.", 404);
+        if (item.productType !== "device") throw saleError("Só é possível trocar aparelhos.");
+        if (item.productId === d.newDeviceId) throw saleError("Escolha um aparelho diferente do atual.");
+
+        const [dev] = await tx.select().from(devices).where(eq(devices.id, d.newDeviceId)).for("update").limit(1);
+        if (!dev) throw saleError("Aparelho novo não encontrado.", 404);
+        if (dev.status !== "Disponível") throw saleError(`O aparelho escolhido não está disponível (${dev.status}).`);
+
+        const oldPrice = Number(item.price);
+        const newPrice = d.newPrice ?? oldPrice;
+        const difference = Math.round((newPrice - oldPrice) * item.quantity * 100) / 100;
+        if (difference < 0) {
+          throw saleError("O valor do aparelho novo não pode ser menor que o do original. Para devolver dinheiro, use a devolução.");
+        }
+        if (difference > 0 && !d.differencePayment) {
+          throw saleError("Informe a forma de pagamento da diferença.");
+        }
+
+        // Aparelho devolvido: volta ao estoque
+        let oldSerial = item.serial;
+        if (item.productId) {
+          const [oldDev] = await tx
+            .select({ serialImei: devices.serialImei, serial: devices.serial })
+            .from(devices)
+            .where(eq(devices.id, item.productId))
+            .limit(1);
+          oldSerial = oldSerial || oldDev?.serialImei || oldDev?.serial || null;
+          await tx
+            .update(devices)
+            .set({ status: d.oldDeviceStatus })
+            .where(and(eq(devices.id, item.productId), eq(devices.status, "Vendido")));
+          await tx.insert(stockMovements).values({
+            productType: "device",
+            productId: item.productId,
+            movementType: "entrada",
+            quantity: 1,
+            reason: "Troca de aparelho (devolvido)",
+            userId,
+          });
+        }
+
+        // Aparelho novo: sai do estoque
+        await tx.update(devices).set({ status: "Vendido" }).where(eq(devices.id, dev.id));
+        await tx.insert(stockMovements).values({
+          productType: "device",
+          productId: dev.id,
+          movementType: "saida",
+          quantity: 1,
+          reason: "Troca de aparelho (entregue)",
+          userId,
+        });
+
+        // mesmo formato do PDV: "iPhone 13 128GB Azul"
+        const cap = /^\d+$/.test(dev.capacity.trim()) ? `${dev.capacity.trim()}GB` : dev.capacity;
+        const newName = [dev.model, cap, dev.color].filter(Boolean).join(" ").trim();
+        const newSerial = dev.serialImei || dev.internalSerial || null;
+        await tx
+          .update(saleItems)
+          .set({
+            productId: dev.id,
+            name: newName,
+            serial: newSerial,
+            price: String(newPrice),
+            warrantyDays: d.warrantyDays ?? item.warrantyDays,
+          })
+          .where(eq(saleItems.id, item.id));
+
+        if (difference > 0) {
+          const subtotal = Number(sale.subtotal) + difference;
+          const total = Number(sale.total) + difference;
+          await tx.update(sales).set({ subtotal: String(subtotal), total: String(total) }).where(eq(sales.id, id));
+          await tx.insert(payments).values({
+            saleId: id,
+            method: d.differencePayment!.method,
+            amount: String(difference),
+            installments: d.differencePayment!.installments,
+          });
+        }
+
+        await tx.insert(saleExchanges).values({
+          saleId: id,
+          saleItemId: item.id,
+          oldProductId: item.productId,
+          oldName: item.name,
+          oldSerial,
+          oldPrice: String(oldPrice),
+          oldDeviceStatus: d.oldDeviceStatus,
+          newProductId: dev.id,
+          newName,
+          newSerial,
+          newPrice: String(newPrice),
+          difference: String(difference),
+          reason: d.reason,
+          userId,
+        });
+
+        const [cust] = await tx.select({ name: customers.name }).from(customers).where(eq(customers.id, sale.customerId ?? id)).limit(1);
+        audit = {
+          desc: `Trocou o aparelho da venda de ${cust?.name ?? "cliente"}: ${item.name} → ${newName}${difference > 0 ? ` (diferença ${brl(difference)})` : ""}`,
+          details: { de: item.name, para: newName, diferenca: difference, aparelhoDevolvido: d.oldDeviceStatus, motivo: d.reason || null },
+        };
+      });
+      if (audit) {
+        const a = audit as { desc: string; details: Record<string, unknown> };
+        await logAudit(req, { action: "sale.exchange", entity: "sale", entityId: id, description: a.desc, details: a.details });
+      }
+      return { ok: true };
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode;
+      if (code === 404) return reply.code(404).send({ error: (err as Error).message });
+      if (code === 409) return reply.code(409).send({ error: (err as Error).message });
+      app.log.error(err);
+      return reply.code(500).send({ error: "Falha ao registrar a troca de aparelho" });
     }
   });
 

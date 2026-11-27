@@ -533,6 +533,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
+  exchangeSaleDevice: (id: string, input: SaleExchangeInput) =>
+    request<{ ok: true }>(`/sales/${id}/exchange`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   updateSale: (id: string, patch: SaleUpdate) =>
     request<{ ok: true }>(`/sales/${id}`, {
       method: "PATCH",
@@ -1298,6 +1303,17 @@ export interface SaleAttachment {
   createdAt: string;
 }
 
+// Troca de aparelho numa venda já feita
+export interface SaleExchangeInput {
+  saleItemId: string;
+  newDeviceId: string;
+  newPrice?: number;
+  oldDeviceStatus: "Disponível" | "Em Manutenção";
+  reason?: string;
+  warrantyDays?: number;
+  differencePayment?: { method: string; installments: number };
+}
+
 export interface SaleUpdate {
   customerId?: string;
   sellerName?: string;
@@ -1345,6 +1361,7 @@ interface SaleFullRow {
   items: { id: string; productType: "device" | "accessory"; productId: string | null; name: string; serial: string | null; price: string; quantity: number; warrantyDays?: number }[];
   payments: { id: string; method: string; amount: string; installments: number | null; auditStatus?: AuditStatus; auditNote?: string; auditedByName?: string; auditedAt?: string | null }[];
   tradeIn: { imei: string | null; serial?: string | null; model: string | null; capacity?: string | null; color?: string | null; healthDescription: string | null; value: string } | null;
+  exchanges?: { id: string; oldName: string; oldSerial: string | null; newName: string; newSerial: string | null; oldPrice: string; newPrice: string; difference: string; oldDeviceStatus: string; reason: string; createdAt: string }[];
 }
 
 function mapSaleFull(r: SaleFullRow): Sale {
@@ -1404,6 +1421,19 @@ function mapSaleFull(r: SaleFullRow): Sale {
     quoteId: r.quoteId ?? undefined,
     createdAt: new Date(r.createdAt),
     returnedAt: r.returnedAt ? new Date(r.returnedAt) : undefined,
+    exchanges: (r.exchanges ?? []).map((e) => ({
+      id: e.id,
+      oldName: e.oldName,
+      oldSerial: e.oldSerial ?? undefined,
+      newName: e.newName,
+      newSerial: e.newSerial ?? undefined,
+      oldPrice: Number(e.oldPrice),
+      newPrice: Number(e.newPrice),
+      difference: Number(e.difference),
+      oldDeviceStatus: e.oldDeviceStatus,
+      reason: e.reason,
+      createdAt: new Date(e.createdAt),
+    })),
   };
 }
 

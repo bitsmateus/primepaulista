@@ -23,6 +23,7 @@ const BUSINESS_TABLES = {
   payments: schema.payments,
   tradeIns: schema.tradeIns,
   saleReturns: schema.saleReturns,
+  saleExchanges: schema.saleExchanges,
   quotes: schema.quotes,
   quoteItems: schema.quoteItems,
   serviceOrders: schema.serviceOrders,

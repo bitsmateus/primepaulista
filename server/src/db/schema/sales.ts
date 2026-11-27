@@ -101,6 +101,32 @@ export const saleReturns = pgTable("sale_returns", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// Troca de aparelho dentro de uma venda já feita (ex.: defeito na garantia).
+// O item da venda passa a apontar para o aparelho novo; a data e os pagamentos da
+// venda original são mantidos. Aqui fica o histórico do aparelho que saiu.
+export const saleExchanges = pgTable("sale_exchanges", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  saleId: uuid("sale_id")
+    .notNull()
+    .references(() => sales.id, { onDelete: "cascade" }),
+  saleItemId: uuid("sale_item_id"),
+  oldProductId: uuid("old_product_id"),
+  oldName: text("old_name").notNull().default(""),
+  oldSerial: text("old_serial"),
+  oldPrice: numeric("old_price", { precision: 12, scale: 2 }).notNull().default("0"),
+  oldDeviceStatus: text("old_device_status").notNull().default(""), // para onde foi o aparelho devolvido
+  newProductId: uuid("new_product_id"),
+  newName: text("new_name").notNull().default(""),
+  newSerial: text("new_serial"),
+  newPrice: numeric("new_price", { precision: 12, scale: 2 }).notNull().default("0"),
+  difference: numeric("difference", { precision: 12, scale: 2 }).notNull().default("0"), // pago a mais pelo cliente
+  reason: text("reason").notNull().default(""),
+  userId: uuid("user_id").references(() => profiles.id),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  saleIdx: index("sale_exchanges_sale_id_idx").on(t.saleId),
+}));
+
 // Anexos da venda (nota fiscal, comprovantes) — arquivo no MinIO
 export const saleAttachments = pgTable("sale_attachments", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -119,3 +145,4 @@ export type SaleItem = typeof saleItems.$inferSelect;
 export type SaleAttachment = typeof saleAttachments.$inferSelect;
 export type Payment = typeof payments.$inferSelect;
 export type TradeIn = typeof tradeIns.$inferSelect;
+export type SaleExchange = typeof saleExchanges.$inferSelect;
