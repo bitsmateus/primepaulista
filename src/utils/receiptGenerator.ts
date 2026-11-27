@@ -63,6 +63,23 @@ export function generateReceiptHTML(sale: Sale, devices: Device[], internal = fa
   const fieldRow = (label: string, value: string) =>
     `<div class="field"><span class="lbl">${label}:</span><span class="val">${value || ""}</span></div>`;
 
+  // Trocas de aparelho feitas depois da venda (o recibo mantém a data da compra original)
+  const exchangesHtml = sale.exchanges?.length
+    ? `<div class="fields">
+    <div class="field"><span class="lbl" style="min-width:100%">Troca de aparelho:</span></div>
+    ${sale.exchanges
+      .map(
+        (e) => `
+    <div class="two">
+      ${fieldRow("Trocado em", formatDate(e.createdAt))}
+      ${fieldRow("Devolvido", esc(e.oldName) + (e.oldSerial ? " · " + esc(e.oldSerial) : ""))}
+    </div>`
+      )
+      .join("")}
+  </div>
+  `
+    : "";
+
   return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -136,7 +153,7 @@ export function generateReceiptHTML(sale: Sale, devices: Device[], internal = fa
   <div class="fields">
     <div class="two">
       ${sale.saleNumber != null ? fieldRow("Venda", saleNumberLabel(sale.saleNumber)) : ""}
-      ${fieldRow("Data", formatDate(sale.createdAt))}
+      ${fieldRow(sale.exchanges?.length ? "Data da compra" : "Data", formatDate(sale.createdAt))}
     </div>
     ${sale.seller ? fieldRow("Vendedor", esc(sale.seller)) : ""}
     ${fieldRow("Cliente", c?.name ?? "")}
@@ -157,7 +174,7 @@ export function generateReceiptHTML(sale: Sale, devices: Device[], internal = fa
       .join("")}
   </div>
 
-  ${
+  ${exchangesHtml}${
     sale.tradeIn
       ? `
   <div class="fields">

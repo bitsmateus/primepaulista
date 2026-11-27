@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { Search, Eye, Printer, Pencil, Undo2, FileText } from "lucide-react";
+import { Search, Eye, Printer, Pencil, Undo2, FileText, ArrowLeftRight } from "lucide-react";
 import { toast } from "sonner";
 import { AppLayout } from "@/components/AppLayout";
 import { useInventoryContext } from "@/contexts/InventoryContext";
@@ -22,6 +22,7 @@ import { customerMatchesSearch } from "@/lib/customers";
 import { AUDIT_STATUS_LABEL } from "@/lib/reconciliation";
 import { SaleAttachments } from "@/components/vendas/SaleAttachments";
 import { DailySalesDialog } from "@/components/vendas/DailySalesDialog";
+import { ExchangeDeviceDialog } from "@/components/vendas/ExchangeDeviceDialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -51,7 +52,7 @@ function inPeriod(date: Date, period: string, now: Date): boolean {
 }
 
 export default function VendasPage() {
-  const { sales, salesLoading, devices, accessories, customers, returnSale, updateSale } = useInventoryContext();
+  const { sales, salesLoading, devices, accessories, customers, returnSale, updateSale, exchangeSaleDevice } = useInventoryContext();
   const { user } = useAuth();
   const canCost = can(user?.role, "viewCost");
   const canEditSale = can(user?.role, "editSales");
@@ -74,6 +75,10 @@ export default function VendasPage() {
   const [returnTarget, setReturnTarget] = useState<Sale | null>(null);
   const [returnReason, setReturnReason] = useState("");
   const [returning, setReturning] = useState(false);
+  // Troca de aparelho: guarda só o id para sempre usar a versão atualizada da venda (recibo novo)
+  const [exchangeId, setExchangeId] = useState<string | null>(null);
+  const exchangeSale = exchangeId ? sales.find((s) => s.id === exchangeId) ?? null : null;
+  const canExchange = (s: Sale) => canEditSale && !isReturned(s) && s.items.some((i) => i.type === "device");
 
   // Form de edição
   const [eCustomer, setECustomer] = useState("");
@@ -308,7 +313,7 @@ export default function VendasPage() {
                     <TableHead>Total</TableHead>
                     {canCost && <TableHead>Lucro líquido</TableHead>}
                     <TableHead>Status</TableHead>
-                    <TableHead className="w-32"></TableHead>
+                    <TableHead className="w-40"></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -351,6 +356,11 @@ export default function VendasPage() {
                           {canEditSale && !isReturned(s) && (
                             <Button variant="ghost" size="icon" title="Editar" onClick={() => openEdit(s)}>
                               <Pencil className="h-4 w-4 text-muted-foreground" />
+                            </Button>
+                          )}
+                          {canExchange(s) && (
+                            <Button variant="ghost" size="icon" title="Trocar aparelho" aria-label="Trocar aparelho" onClick={() => setExchangeId(s.id)}>
+                              <ArrowLeftRight className="h-4 w-4 text-muted-foreground" />
                             </Button>
                           )}
                           {canReturn(s, canReturnSale) && (
@@ -416,6 +426,22 @@ export default function VendasPage() {
                   );
                 })}
               </div>
+              {viewSale.exchanges && viewSale.exchanges.length > 0 && (
+                <div className="space-y-2 rounded-lg border border-dashed p-3 text-xs" data-testid="sale-exchanges">
+                  <p className="font-medium text-foreground">Troca de aparelho</p>
+                  {viewSale.exchanges.map((e) => (
+                    <div key={e.id} className="text-muted-foreground">
+                      <p>
+                        {e.createdAt.toLocaleDateString("pt-BR")}: devolveu <strong className="text-foreground">{e.oldName}</strong>
+                        {e.oldSerial ? ` (${e.oldSerial})` : ""} e levou <strong className="text-foreground">{e.newName}</strong>
+                        {e.newSerial ? ` (${e.newSerial})` : ""}
+                      </p>
+                      {e.difference > 0 && <p>Pagou a diferença de {fmt(e.difference)}</p>}
+                      {e.reason && <p>Motivo: {e.reason}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
               {viewSale.tradeIn && (
                 <div className="rounded-lg border border-dashed p-3 text-xs">
                   <p className="mb-1 font-medium text-foreground">Aparelho recebido como parte de pagamento</p>
@@ -484,6 +510,11 @@ export default function VendasPage() {
               <Button variant="outline" className="w-full" onClick={() => printReceipt(viewSale, devices)}>
                 <Printer className="h-4 w-4 mr-1" /> Imprimir 2ª via
               </Button>
+              {canExchange(viewSale) && (
+                <Button variant="outline" className="w-full" onClick={() => { const id = viewSale.id; setViewSale(null); setExchangeId(id); }}>
+                  <ArrowLeftRight className="h-4 w-4 mr-1" /> Trocar aparelho
+                </Button>
+              )}
             </div>
           )}
         </DialogContent>
@@ -705,7 +736,7 @@ export default function VendasPage() {
                 <span className="font-medium">Novo total</span>
                 <span className="font-semibold">{fmt(editFinal)}</span>
               </div>
-              <p className="text-xs text-muted-foreground">A edição de valores não altera o estoque. Para trocar produtos, faça a devolução e uma nova venda.</p>
+              <p className="text-xs text-muted-foreground">A edição de valores não altera o estoque. Para o cliente trocar de aparelho, use o botão "Trocar aparelho" na lista.</p>
               <div className="flex justify-end gap-2 pt-1">
                 <Button variant="outline" onClick={() => setEditSale(null)}>Cancelar</Button>
                 <Button onClick={handleSaveEdit} disabled={saving}>{saving ? "Salvando..." : "Salvar"}</Button>
@@ -753,6 +784,12 @@ export default function VendasPage() {
           )}
         </DialogContent>
       </Dialog>
+      <ExchangeDeviceDialog
+        sale={exchangeSale}
+        devices={devices}
+        onClose={() => setExchangeId(null)}
+        onConfirm={exchangeSaleDevice}
+      />
       <DailySalesDialog open={showDaily} onOpenChange={setShowDaily} sales={sales} devices={devices} userName={user?.name} />
     </AppLayout>
   );

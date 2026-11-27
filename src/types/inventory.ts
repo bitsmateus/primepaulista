@@ -111,6 +111,21 @@ export interface TradeIn {
   batteryHealth?: number;
 }
 
+// Troca de aparelho registrada numa venda já feita (o item passou a ser o aparelho novo)
+export interface SaleExchange {
+  id: string;
+  oldName: string;
+  oldSerial?: string;
+  newName: string;
+  newSerial?: string;
+  oldPrice: number;
+  newPrice: number;
+  difference: number;
+  oldDeviceStatus: string;
+  reason: string;
+  createdAt: Date;
+}
+
 export interface Sale {
   id: string;
   saleNumber?: number; // contador sequencial da venda, exibido como "Nº 001"
@@ -130,4 +145,5 @@ export interface Sale {
   quoteId?: string; // orçamento de origem, quando houver
   createdAt: Date;
   returnedAt?: Date; // preenchido se a venda foi devolvida/estornada
+  exchanges?: SaleExchange[]; // trocas de aparelho feitas depois da venda
 }
